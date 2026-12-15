@@ -37,6 +37,26 @@
     return doc;
   }
   function checkInFrame(tests, css, hasDoctype, token) {
+    function matchesStyle(el, test) {
+      const style = getComputedStyle(el);
+      const actual = style.getPropertyValue(test.name).trim();
+      if (actual === test.value) return true;
+      if (test.name === 'grid-area' && /^[a-zA-Z_][\w-]*$/.test(test.value)) {
+        return [style.gridRowStart, style.gridColumnStart, style.gridRowEnd, style.gridColumnEnd]
+          .every(line => line === test.value);
+      }
+      if (!/^border-(top|right|bottom|left)-width$/.test(test.name) || !/^\d+(?:\.\d+)?px$/.test(test.value)) return false;
+
+      // Browsers can snap borders to physical pixels at fractional display scales.
+      const probe = document.createElement('div');
+      probe.style.cssText = 'all:initial!important;position:absolute!important;border:solid ' + test.value + ' transparent!important';
+      document.body.append(probe);
+      try {
+        return actual === getComputedStyle(probe).getPropertyValue(test.name).trim();
+      } finally {
+        probe.remove();
+      }
+    }
     const results = tests.map(t => {
       let passed = false;
       try {
@@ -50,7 +70,7 @@
           case 'absent': passed = !el; break;
           case 'value': passed = !!el && el.value === t.value; break;
           case 'storage': passed = localStorage.getItem(t.key) === t.value; break;
-          case 'style': passed = !!el && getComputedStyle(el).getPropertyValue(t.name).trim() === t.value; break;
+          case 'style': passed = !!el && matchesStyle(el, t); break;
           case 'custom': passed = !!el && getComputedStyle(el).getPropertyValue(t.name).trim() === t.value; break;
           case 'pseudo': passed = !!el && getComputedStyle(el, t.pseudo).getPropertyValue(t.name).includes(t.includes); break;
           case 'cssIncludes': passed = css.replace(/\s+/g,'').includes(t.value.replace(/\s+/g,'')); break;
@@ -79,6 +99,12 @@
     const markup = task.mode === 'html' ? code : task.fixture;
     const css = task.mode === 'css' ? code : '';
     const doc = cleanDocument(markup);
+    // Images without a source can render as inline fallback text, ignoring height.
+    if (tests && task.id === 'css-gallery') {
+      for (const img of doc.querySelectorAll('.gallery img:not([src])')) {
+        img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+      }
+    }
     const policy = doc.createElement('meta');
     policy.httpEquiv = 'Content-Security-Policy';
     policy.content = `default-src 'none'; style-src 'unsafe-inline'; img-src data: ${imageOrigin}; script-src 'nonce-${nonce}'; connect-src 'none'; form-action 'none'; base-uri 'none'`;
@@ -106,6 +132,8 @@
       }
       script.textContent = `${userCode}\nsetTimeout(() => {${task.mode==='dom'?`if(__twError){parent.postMessage({type:'tw-check',token:${JSON.stringify(token)},results:[{label:'JavaScript DOM',passed:false,error:__twError}]},'*');return;}`:''}(${checkInFrame.toString()})(...${payload});}, 280);`;
       script.textContent=script.textContent.replace(/<\/script/gi,'<\\/script');
+      // Keep structural selectors such as :last-child relative to the exercise markup.
+      script.textContent = 'document.currentScript.remove();\n' + script.textContent;
       doc.body.append(script);
     } else if(task.mode==='dom'){
       const script=doc.createElement('script');script.setAttribute('nonce',nonce);
